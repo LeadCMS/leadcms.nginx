@@ -104,6 +104,8 @@ For each domain you need to configure a target value to redirect incoming traffi
 - `http://localhost:80` - means all traffic will be redirected to a local service running on port 80 on the a host PC
 - `http://localhost:80` - means all traffic will be redirected to a local service running on port 80 on the a host PC
 - `/var/www/html/leadcms.ai` - means that nginx will serve static content from /var/www/html/leadcms.ai folder which should be mounted to the nginx service using an external volume
+- `>leadcms.ai` - means every request is redirected to `https://leadcms.ai` with the same path and query, as a temporary redirect (HTTP 302)
+- `>>leadcms.ai` - the same, as a permanent redirect (HTTP 301). Use it for a www → apex redirect, so search engines index only the apex addresses
 
 #### <a id="cdbe8e85146b30abdbb3425163a3b7a2"></a>Serving static content
 
@@ -117,6 +119,27 @@ services:
     #...
     - ./html:/var/www/html
 ```
+
+Static sites are served with `charset utf-8`, so text responses (HTML, `llms.txt`, `robots.txt`, XML, JavaScript) go out as `Content-Type: …; charset=utf-8` and non-Latin text displays correctly. Proxied services send their own headers and are not affected.
+
+**Redirect maps.** A static site can carry its redirects as `redirects/301.map` and `redirects/302.map` in its root folder, the format the LeadCMS SDK writes:
+
+```
+"/old-page/" "/new-page/";
+"/promo/" "https://www.example.com/promo/";
+```
+
+Keys are matched against the request path without its query string, so `/old-page/?utm_source=x` matches `"/old-page/"`, and the query is kept on the way out: the redirect goes to `/new-page/?utm_source=x`. The path is matched decoded, so a non-Latin key is written as is (`"/привет/"`), not percent-encoded. A relative target stays on the same host; a target starting with `http://` or `https://` is used as is. Edits to the map files take effect on the next reload.
+
+**Caching.** Set `STATICSITETYPE_N="NextJS"` or `STATICSITETYPE_N="Gatsby"` for a static site built with that framework to get cache headers that match its output. Only files whose names change with their content are cached for good:
+
+| Files                                                                                                                         | `Cache-Control`                       |
+| ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| HTML pages; for Gatsby also page data, the service worker and the manifest                                                    | `public, max-age=0, must-revalidate`  |
+| Content-hashed files: Next.js `/_next/static/`; Gatsby `/static/` and its root bundles (`app-<hash>.js`, `styles.<hash>.css`) | `public, max-age=31536000, immutable` |
+| Every other script, style, font, image or video, such as site media under `/media/`                                           | `public, max-age=86400`               |
+
+A plain static site (no `STATICSITETYPE_N`) sends no `Cache-Control` header.
 
 #### <a id="c156f4dfc046a4229590da3484f9478d"></a>Proxying all requests to a backend server
 
@@ -429,9 +452,11 @@ bash test/run-integration-tests.sh
 The test suite builds Nginx, starts a mock backend, renders all configured vhosts from [`config.env.test`](config.env.test), and verifies:
 
 - plain static hosting and custom 404 handling
+- the UTF-8 charset on static text files
 - static location aliases
 - Gatsby and NextJS cache-control behavior
-- redirect hosts
+- temporary (`>`) and permanent (`>>`) redirect hosts
+- redirect maps, with and without a query string
 - proxied service hosts
 - generated SSE and WSS routes
 - HTTP Basic Auth on a whole domain and on a single location

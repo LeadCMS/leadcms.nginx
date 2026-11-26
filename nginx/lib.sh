@@ -155,17 +155,23 @@ ensure_dummy_certificate() {
 # When redirects/ or .map files appear later, nginx -s reload is sufficient.
 # Always returns 0 — a wrapper conf is written for every static site so that
 # the if-blocks in the server config are always present and ready.
+#
+# The maps key on $uri, the path without the query string, so an old link with
+# tracking parameters (/old-page/?utm_source=x) still matches "/old-page/".
+# The query is appended back on the way out, in render_site's redirectsBlock.
+# $uri is also percent-decoded, which is what lets the raw UTF-8 keys the
+# LeadCMS SDK writes match a non-Latin path.
 build_redirect_map_conf() {
   local domain=$1 domainTarget=$2 varSuffix=$3 outputFile=$4
   local mapDir="${domainTarget}/redirects"
 
   echo "Generating redirect map config for $domain"
   {
-    printf 'map $request_uri $redirect_301_%s {\n' "$varSuffix"
+    printf 'map $uri $redirect_301_%s {\n' "$varSuffix"
     printf '    default "";\n'
     printf '    include %s/30[1].map;\n' "$mapDir"
     printf '}\n\n'
-    printf 'map $request_uri $redirect_302_%s {\n' "$varSuffix"
+    printf 'map $uri $redirect_302_%s {\n' "$varSuffix"
     printf '    default "";\n'
     printf '    include %s/30[2].map;\n' "$mapDir"
     printf '}\n\n'
@@ -243,7 +249,7 @@ render_site() {
   local i=$1 outSitesDir=$2
   local domain domainTarget domainTargetIndex maxUploadSize
   local vHostTemplate proxyResolverTemplate sseLocationTemplate wssLocationTemplate redirectsBlock
-  local staticSiteType redirectMapVarSuffix mapOutput
+  local staticSiteType redirectMapVarSuffix mapOutput redirectCode
   local sseVar sseEndpoints ssePath sseLocationBlock
   local wssVar wssEndpoints wssPath wssLocationBlock
   local vHostLocationTemplate i_location domainLocation domainLocationTarget vHostLocation
@@ -272,6 +278,7 @@ render_site() {
   sseLocationTemplate=""
   wssLocationTemplate=""
   redirectsBlock=""
+  redirectCode=""
   if [ "${domainTarget:0:1}" = "/" ]; then
     # Check for static site type
     staticSiteType=$(eval "echo \${STATICSITETYPE_$i:-}")
@@ -288,10 +295,17 @@ render_site() {
     redirectMapVarSuffix=$(echo "$domain" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9]/_/g')
     mapOutput="${outSitesDir}/maps/${domain}.conf"
     build_redirect_map_conf "$domain" "$domainTarget" "$redirectMapVarSuffix" "$mapOutput"
-    redirectsBlock="    if (\$redirect_301_${redirectMapVarSuffix}) { return 301 \$redirect_301_${redirectMapVarSuffix}_url; }
-    if (\$redirect_302_${redirectMapVarSuffix}) { return 302 \$redirect_302_${redirectMapVarSuffix}_url; }"
+    # The maps match the path alone; $is_args$args carries the query through.
+    redirectsBlock="    if (\$redirect_301_${redirectMapVarSuffix}) { return 301 \$redirect_301_${redirectMapVarSuffix}_url\$is_args\$args; }
+    if (\$redirect_302_${redirectMapVarSuffix}) { return 302 \$redirect_302_${redirectMapVarSuffix}_url\$is_args\$args; }"
+  elif [ "${domainTarget:0:2}" = ">>" ]; then
+    # Checked before '>', which is its prefix.
+    vHostTemplate=$(cat "$CUSTOMIZATION_DIR/vhost_redirect.tpl")  # begins with '>>' -> permanent redirect (HTTP 301)
+    redirectCode=301
+    domainTarget="${domainTarget:2}"                                    # remove '>>' characters
   elif [ "${domainTarget:0:1}" = ">" ]; then
     vHostTemplate=$(cat "$CUSTOMIZATION_DIR/vhost_redirect.tpl")  # begins with '>' -> temporary redirect (HTTP 302)
+    redirectCode=302
     domainTarget="${domainTarget:1}"                                    # remove '>' character
   else
     vHostTemplate=$(cat "$CUSTOMIZATION_DIR/vhost_service.tpl") # else - serve service
@@ -329,6 +343,7 @@ ${wssLocationBlock}
   vHostTemplate=$(echo "${vHostTemplate//\$\{target\}/"$domainTarget"}")
   vHostTemplate=$(echo "${vHostTemplate//\$\{index\}/"$domainTargetIndex"}")
   vHostTemplate=$(echo "${vHostTemplate//\$\{maxUploadSize\}/"$maxUploadSize"}")
+  vHostTemplate=$(echo "${vHostTemplate//\$\{redirectCode\}/"$redirectCode"}")
   vHostLocationTemplate=""
 
   i_location=1

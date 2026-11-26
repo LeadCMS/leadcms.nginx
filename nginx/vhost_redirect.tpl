@@ -1,7 +1,7 @@
 ${proxyResolverTemplatePlaceholder}
 
 location / {
-    return 302 https://${target}$request_uri;
+    return ${redirectCode} https://${target}$request_uri;
 }
 
 ${locationTemplatePlaceholder}

@@ -1,3 +1,4 @@
+charset utf-8;
 ${proxyResolverTemplatePlaceholder}
 ${redirectsTemplatePlaceholder}
 ${authBlock}
@@ -87,9 +88,29 @@ location ~* ^/(?:sw\.js|service-worker\.js|manifest\.webmanifest|manifest\.json)
     try_files $uri =404;
 }
 
-location ~* \.(js|mjs|css|map|woff2?|ttf|eot|otf|svg|jpg|jpeg|png|webp|avif|gif|ico|mp4|webm)$ {
+# Gatsby's content-hashed output, renamed whenever its content changes, so it
+# can be cached for good: /static/ holds the hashed copies of images and files
+# the site imports, and webpack writes its bundles to the root as
+# <name>-<20 hex>.js and styles.<20 hex>.css. ^~ keeps the regexes below from
+# taking /static/ over.
+location ^~ /static/ {
     root ${target};
     add_header Cache-Control "public, max-age=31536000, immutable" always;
+    try_files $uri =404;
+}
+
+location ~* "^/[^/]+[-.][0-9a-f]{20}\.(?:js|mjs|css)(?:\.map)?$" {
+    root ${target};
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+    try_files $uri =404;
+}
+
+# Everything else keeps its name when it is replaced (site media under /media/,
+# files copied from the site's static/ folder), so browsers re-check it after a
+# day.
+location ~* \.(js|mjs|css|map|woff2?|ttf|eot|otf|svg|jpg|jpeg|png|webp|avif|gif|ico|mp4|webm)$ {
+    root ${target};
+    add_header Cache-Control "public, max-age=86400" always;
     try_files $uri =404;
 }
 

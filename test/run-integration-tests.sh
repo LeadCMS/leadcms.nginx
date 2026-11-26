@@ -35,15 +35,21 @@ TEST_CASES=(
   "plain static homepage::test_plain_static_homepage"
   "plain static custom 404::test_plain_static_custom_404"
   "plain static shared files::test_plain_static_shared_files"
+  "plain static text charset::test_plain_static_text_charset"
   "gatsby html cache headers::test_gatsby_html_cache_headers"
   "gatsby asset cache headers::test_gatsby_asset_cache_headers"
+  "gatsby media cache headers::test_gatsby_media_cache_headers"
   "nextjs route rendering::test_nextjs_route"
   "nextjs asset cache headers::test_nextjs_asset_cache_headers"
+  "nextjs media cache headers::test_nextjs_media_cache_headers"
   "redirect target::test_redirect_rule"
+  "permanent redirect target::test_permanent_redirect_rule"
   "plain static 301 redirect map::test_plain_static_redirect_301"
   "plain static 302 redirect map::test_plain_static_redirect_302"
   "plain static 301 redirect to external URL::test_plain_static_redirect_301_external"
   "plain static 302 redirect to external URL::test_plain_static_redirect_302_external"
+  "plain static 301 redirect map keeps the query::test_plain_static_redirect_301_query"
+  "plain static 301 redirect to external URL keeps the query::test_plain_static_redirect_301_external_query"
   "service root proxy::test_service_root_proxy"
   "service api proxy::test_service_api_proxy"
   "service sse proxy::test_service_sse_proxy"
@@ -390,6 +396,21 @@ assert_header_contains() {
   fi
 }
 
+assert_header_not_contains() {
+  local file=$1
+  local needle=$2
+  if grep -Fqi "$needle" "$file"; then
+    echo "Unexpected header '$needle' in $file"
+    cat "$file"
+    return 1
+  fi
+}
+
+# The Location header's value, without the trailing CR.
+location_header() {
+  grep -i '^Location:' "$1" | tr -d '\r' | cut -d' ' -f2-
+}
+
 assert_body_contains() {
   local file=$1
   local needle=$2
@@ -498,6 +519,9 @@ test_rendered_sites() {
   assert_contains "$rendered_sites" 'location /events {' 'SSE location should be rendered'
   assert_contains "$rendered_sites" 'location /socket.io {' 'WSS location should be rendered'
   assert_contains "$rendered_sites" 'return 302 https://plain.local.test$request_uri;' 'redirect target should be rendered'
+  assert_contains "$rendered_sites" 'server_name permanent-redirect.local.test;' 'permanent redirect server should be rendered'
+  assert_contains "$rendered_sites" 'return 301 https://plain.local.test$request_uri;' 'a >> target should render a permanent redirect'
+  assert_contains "$rendered_sites" 'charset utf-8;' 'static servers should declare a UTF-8 charset'
   assert_contains "$rendered_sites" 'if ($redirect_301_plain_local_test)' 'plain static 301 redirect if-block should be rendered'
   assert_contains "$rendered_sites" 'return 301 $redirect_301_plain_local_test_url' 'plain static 301 redirect should use url variable'
   assert_contains "$rendered_sites" 'if ($redirect_302_plain_local_test)' 'plain static 302 redirect if-block should be rendered'
@@ -527,6 +551,13 @@ test_plain_static_shared_files() {
   assert_header_contains "$TMP_DIR/files.headers" 'Content-Type: text/plain'
 }
 
+test_plain_static_text_charset() {
+  request plain.local.test /llms.txt "$TMP_DIR/plain_llms"
+  assert_status 200 "$TMP_DIR/plain_llms.headers"
+  assert_header_contains "$TMP_DIR/plain_llms.headers" 'Content-Type: text/plain; charset=utf-8'
+  assert_body_contains "$TMP_DIR/plain_llms.body" 'Тестовый сайт'
+}
+
 test_gatsby_html_cache_headers() {
   request gatsby.local.test / "$TMP_DIR/gatsby"
   assert_status 200 "$TMP_DIR/gatsby.headers"
@@ -534,10 +565,23 @@ test_gatsby_html_cache_headers() {
   assert_header_contains "$TMP_DIR/gatsby.headers" 'Cache-Control: public, max-age=0, must-revalidate'
 }
 
+# Content-hashed output: a webpack bundle in the root and a file under /static/.
 test_gatsby_asset_cache_headers() {
-  request gatsby.local.test /app.js "$TMP_DIR/gatsby_asset"
+  request gatsby.local.test /app-0f1e2d3c4b5a69788796.js "$TMP_DIR/gatsby_asset"
   assert_status 200 "$TMP_DIR/gatsby_asset.headers"
   assert_header_contains "$TMP_DIR/gatsby_asset.headers" 'Cache-Control: public, max-age=31536000, immutable'
+
+  request gatsby.local.test /static/0f1e2d3c4b5a69788796/logo.svg "$TMP_DIR/gatsby_static"
+  assert_status 200 "$TMP_DIR/gatsby_static.headers"
+  assert_header_contains "$TMP_DIR/gatsby_static.headers" 'Cache-Control: public, max-age=31536000, immutable'
+}
+
+# Site media keeps its name when replaced, so it must not be cached for a year.
+test_gatsby_media_cache_headers() {
+  request gatsby.local.test /media/icon.svg "$TMP_DIR/gatsby_media"
+  assert_status 200 "$TMP_DIR/gatsby_media.headers"
+  assert_header_contains "$TMP_DIR/gatsby_media.headers" 'Cache-Control: public, max-age=86400'
+  assert_header_not_contains "$TMP_DIR/gatsby_media.headers" 'immutable'
 }
 
 test_nextjs_route() {
@@ -552,10 +596,23 @@ test_nextjs_asset_cache_headers() {
   assert_header_contains "$TMP_DIR/next_asset.headers" 'Cache-Control: public, max-age=31536000, immutable'
 }
 
+test_nextjs_media_cache_headers() {
+  request next.local.test /media/icon.svg "$TMP_DIR/next_media"
+  assert_status 200 "$TMP_DIR/next_media.headers"
+  assert_header_contains "$TMP_DIR/next_media.headers" 'Cache-Control: public, max-age=86400'
+  assert_header_not_contains "$TMP_DIR/next_media.headers" 'immutable'
+}
+
 test_redirect_rule() {
   request redirect.local.test /docs "$TMP_DIR/redirect"
   assert_status 302 "$TMP_DIR/redirect.headers"
   assert_header_contains "$TMP_DIR/redirect.headers" 'Location: https://plain.local.test/docs'
+}
+
+test_permanent_redirect_rule() {
+  request permanent-redirect.local.test /docs "$TMP_DIR/permanent_redirect"
+  assert_status 301 "$TMP_DIR/permanent_redirect.headers"
+  assert_header_contains "$TMP_DIR/permanent_redirect.headers" 'Location: https://plain.local.test/docs'
 }
 
 test_plain_static_redirect_301() {
@@ -564,6 +621,7 @@ test_plain_static_redirect_301() {
   local location
   location=$(grep -i '^Location:' "$TMP_DIR/plain_redirect_301.headers" | tr -d '\r')
   assert_contains "$location" '/index.html' '301 redirect Location should point to /index.html'
+  assert_not_contains "$location" '?' 'a redirect for a request without a query should not gain a "?"'
 }
 
 test_plain_static_redirect_302() {
@@ -590,6 +648,24 @@ test_plain_static_redirect_302_external() {
   location=$(grep -i '^Location:' "$TMP_DIR/plain_redirect_302_ext.headers" | tr -d '\r')
   assert_contains "$location" 'https://www.example.com/promo/' '302 redirect to external URL Location should be the absolute URL'
   assert_not_contains "$location" 'plain.local.test' '302 redirect to external URL should not prepend the local host'
+}
+
+# The maps key on the path alone, so tracking parameters on an old link must
+# neither stop the redirect from matching nor be dropped from the target.
+test_plain_static_redirect_301_query() {
+  request plain.local.test '/old-page/?utm_source=x' "$TMP_DIR/plain_redirect_301_query"
+  assert_status 301 "$TMP_DIR/plain_redirect_301_query.headers"
+  assert_equals "https://plain.local.test:$HTTPS_PORT/index.html?utm_source=x" \
+    "$(location_header "$TMP_DIR/plain_redirect_301_query.headers")" \
+    '301 redirect with a query should keep it on the mapped target'
+}
+
+test_plain_static_redirect_301_external_query() {
+  request plain.local.test '/external-301/?utm_source=x' "$TMP_DIR/plain_redirect_301_ext_query"
+  assert_status 301 "$TMP_DIR/plain_redirect_301_ext_query.headers"
+  assert_equals 'https://www.example.com/external-page/?utm_source=x' \
+    "$(location_header "$TMP_DIR/plain_redirect_301_ext_query.headers")" \
+    '301 redirect to an external URL should keep the query'
 }
 
 test_service_root_proxy() {
@@ -729,7 +805,7 @@ test_hot_reload_add_domain() {
   begin_hot_reload_case
   pid_before=$(nginx_master_pid)
 
-  add_static_domain 8 "$HOT_RELOAD_DOMAIN"
+  add_static_domain 9 "$HOT_RELOAD_DOMAIN"
   if ! reload_nginx_config; then
     echo "reload.sh failed for a valid configuration"
     return 1
@@ -754,7 +830,7 @@ test_hot_reload_remove_domain() {
   local running_conf
 
   begin_hot_reload_case
-  add_static_domain 8 "$HOT_RELOAD_DOMAIN"
+  add_static_domain 9 "$HOT_RELOAD_DOMAIN"
   reload_nginx_config >/dev/null
 
   running_conf=$(running_config)
@@ -823,7 +899,7 @@ test_hot_reload_dry_run() {
   begin_hot_reload_case
   running_before=$(running_config)
 
-  add_static_domain 8 dryrun.local.test
+  add_static_domain 9 dryrun.local.test
 
   output=$("${COMPOSE_CMD[@]}" exec -T nginx /customization/render.sh --dry-run 2>&1)
   assert_contains "$output" '+ dryrun.local.test.conf' 'the dry run should list the vhost it would add'
@@ -846,7 +922,7 @@ test_hot_reload_certificate_promotion() {
   begin_hot_reload_case
   discard_fake_certificate "$domain"
 
-  add_static_domain 8 "$domain"
+  add_static_domain 9 "$domain"
   reload_nginx_config >/dev/null
 
   conf=$("${COMPOSE_CMD[@]}" exec -T nginx cat "/etc/nginx/sites/$domain.conf")
@@ -875,7 +951,7 @@ test_hot_reload_certbot_preflight() {
   begin_hot_reload_case
 
   # A domain nginx already serves: its ACME challenge path must answer.
-  add_static_domain 8 "$HOT_RELOAD_DOMAIN"
+  add_static_domain 9 "$HOT_RELOAD_DOMAIN"
   reload_nginx_config >/dev/null
 
   status=0
@@ -890,7 +966,7 @@ test_hot_reload_certbot_preflight() {
 
   # A domain present in config.env but not yet rendered must be refused rather
   # than spending one of Let's Encrypt's five failed validations per hour.
-  add_static_domain 9 unrendered.local.test
+  add_static_domain 10 unrendered.local.test
 
   status=0
   output=$("${COMPOSE_CMD[@]}" run --rm -T certbot --preflight-only --domains unrendered.local.test 2>&1) || status=$?
@@ -910,7 +986,7 @@ test_certbot_skips_existing_certificate() {
 
   begin_hot_reload_case
 
-  add_static_domain 8 "$domain"
+  add_static_domain 9 "$domain"
   reload_nginx_config >/dev/null
   issue_fake_certificate "$domain"
 

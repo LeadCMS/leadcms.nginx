@@ -1,3 +1,4 @@
+charset utf-8;
 ${proxyResolverTemplatePlaceholder}
 ${redirectsTemplatePlaceholder}
 ${authBlock}
@@ -75,9 +76,20 @@ location ~* \.html$ {
     try_files $uri $uri/ $uri.html =404;
 }
 
-location ~* \.(js|css|woff2?|ttf|eot|svg|jpg|jpeg|png|avif|gif|ico)$ {
+# Next.js renames everything under /_next/static/ whenever its content changes,
+# so only those files can be cached for good. ^~ keeps the regex below from
+# taking them over.
+location ^~ /_next/static/ {
     root ${target};
     add_header Cache-Control "public, max-age=31536000, immutable" always;
+    try_files $uri =404;
+}
+
+# Everything else keeps its name when it is replaced (site media under /media/,
+# files from public/), so browsers re-check it after a day.
+location ~* \.(js|css|woff2?|ttf|eot|svg|jpg|jpeg|png|avif|gif|ico)$ {
+    root ${target};
+    add_header Cache-Control "public, max-age=86400" always;
     try_files $uri =404;
 }
 
